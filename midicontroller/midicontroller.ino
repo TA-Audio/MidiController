@@ -15,6 +15,7 @@
 
 bool hasLoaded = false;
 bool switchToggled[switchCount] = {};
+bool switchSecondary[switchCount] = {};
 unsigned long startMillis;
 unsigned long currentMillis;
 unsigned long switchDisplayStartMillis = 0;
@@ -167,7 +168,8 @@ static inline void queuePresetSave() {
 static void saveControllerStateNow() {
   uint8_t mask = 0;
   for (int i = 0; i < switchCount; ++i) {
-    if (switchToggled[i]) mask |= 1 << i;
+    // Toggle and MultiFunction are exclusive per switch, so they share one mask bit.
+    if (switchToggled[i] || switchSecondary[i]) mask |= 1 << i;
   }
   StoredControllerState state = makeControllerState(
     currentPreset, activePresetValid ? activePresetSignature : 0, mask);
@@ -580,8 +582,8 @@ static void serviceSwitchGesture(int index, bool pressed) {
 static const char *switchDisplayName(int index) {
   const char *keys[] = {"Switch1", "Switch2", "Switch3"};
   JsonObject sw = activePreset[keys[index]];
-  if (sw["Toggle"].as<bool>()) {
-    return actionDisplayName(sw[switchToggled[index] ? "On" : "Off"], sw["Name"] | "");
+  if (sw["MultiFunction"].as<bool>()) {
+    return actionDisplayName(sw[switchSecondary[index] ? "Secondary" : "Primary"], sw["Name"] | "");
   }
   JsonArray sequence = sw["Sequence"];
   if (!sequence.isNull() && sequence.size() > 0 && sequenceStarted[index]) {
@@ -783,13 +785,13 @@ void executeSwitchLogic(int switchNo) {
     showSwitchActionMessage(label, "");
     return;
   }
-  if (toggle && (switchLogic["On"].is<JsonObject>() || switchLogic["Off"].is<JsonObject>())) {
-    JsonObject state = switchLogic[wasToggled ? "Off" : "On"];
+  if (switchLogic["MultiFunction"].as<bool>()) {
+    const bool wasSecondary = switchSecondary[switchNo - 1];
+    JsonObject state = switchLogic[wasSecondary ? "Primary" : "Secondary"];
     executePerformanceAction(state);
-    switchToggled[switchNo - 1] = !wasToggled;
+    switchSecondary[switchNo - 1] = !wasSecondary;
     saveControllerStateNow();
-    const char *label = actionDisplayName(state, switchName);
-    showSwitchActionMessage(label, wasToggled ? " Off!" : " On!");
+    showSwitchActionMessage(actionDisplayName(state, switchName), "");
     return;
   }
 
@@ -870,6 +872,7 @@ FLASHMEM void changePreset() {
   stoppingMidiFile = false;
 
   memset(switchToggled, 0, sizeof(switchToggled));
+  memset(switchSecondary, 0, sizeof(switchSecondary));
   memset(sequenceSteps, 0, sizeof(sequenceSteps));
   memset(sequenceStarted, 0, sizeof(sequenceStarted));
   for (auto &gesture : switchGestures) gesture = SwitchGesture{};
@@ -905,7 +908,7 @@ FLASHMEM void changePreset() {
   sendCcArray(activePreset["OnLoad"]["CC"]);
 
   if (restoreBootState) {
-    restoreToggleStates(activePreset, bootMask, switchToggled,
+    restoreSwitchStates(activePreset, bootMask, switchToggled, switchSecondary,
       [](int cc, int value, int channel, bool host, bool device) {
         sendControlChange(cc, value, channel, host, device);
       },

@@ -170,42 +170,61 @@ TEST(PerformanceValidation, LegacyPresetsRemainValidAndInvalidModesAreRejected) 
   EXPECT_FALSE(validPerformancePreset(doc.as<JsonVariantConst>()));
 }
 
-TEST(ExplicitToggle, RestoresExactPcAndCcStatesWithDeviceRouting) {
+TEST(PerformanceValidation, MultiFunctionRequiresBothStatesAndRejectsLegacyOnOff) {
+  StaticJsonDocument<2048> doc;
+  deserializeJson(doc, R"({"Switch1":{"MultiFunction":true,
+    "Primary":{"Name":"Clean","CC":[{"CC":7,"Value":30,"Channel":2}]},
+    "Secondary":{"Name":"Lead","PC":[{"PC":9,"Channel":2}]}}})");
+  EXPECT_TRUE(validPerformancePreset(doc.as<JsonVariantConst>()));
+  doc["Switch1"]["Toggle"] = true;
+  EXPECT_FALSE(validPerformancePreset(doc.as<JsonVariantConst>()));
+  doc["Switch1"].remove("Toggle");
+  doc["Switch1"].remove("Secondary");
+  EXPECT_FALSE(validPerformancePreset(doc.as<JsonVariantConst>()));
+  doc["Switch1"]["MultiFunction"] = false;
+  EXPECT_FALSE(validPerformancePreset(doc.as<JsonVariantConst>()));
+
+  deserializeJson(doc, R"({"Switch1":{"Toggle":true,
+    "On":{"Name":"Lead","CC":[]},"Off":{"Name":"Clean","CC":[]}}})");
+  EXPECT_FALSE(validPerformancePreset(doc.as<JsonVariantConst>()));
+}
+
+TEST(MultiFunction, RestoresSecondaryPcAndCcWithDeviceRoutingAndKeepsPrimarySilent) {
   clearMidiLog();
   StaticJsonDocument<2048> doc;
   deserializeJson(doc, R"({
-    "Switch1":{"Toggle":true,
-      "On":{"Name":"Lead","PC":[{"PC":9,"Channel":2,"USBDevice":true}],"CC":[{"CC":7,"Value":100,"Channel":2}]},
-      "Off":{"Name":"Clean","PC":[{"PC":2,"Channel":2}],"CC":[{"CC":7,"Value":30,"Channel":2}]}}
+    "Switch1":{"MultiFunction":true,
+      "Primary":{"Name":"Clean","PC":[{"PC":2,"Channel":2}],"CC":[{"CC":7,"Value":30,"Channel":2}]},
+      "Secondary":{"Name":"Lead","PC":[{"PC":9,"Channel":2,"USBDevice":true}],"CC":[{"CC":7,"Value":100,"Channel":2}]}}
   })");
   EXPECT_TRUE(validPerformancePreset(doc.as<JsonVariantConst>()));
-  bool states[switchCount] = {};
+  bool toggled[switchCount] = {};
+  bool secondary[switchCount] = {};
   bool devicePc = false;
-  restoreToggleStates(doc.as<JsonVariantConst>(), 1, states,
+  restoreSwitchStates(doc.as<JsonVariantConst>(), 1, toggled, secondary,
     [](int cc, int value, int channel, bool host, bool) { sendControlChange(cc, value, channel, host); },
     [&](int pc, int channel, bool host, bool device) { devicePc = device; sendProgramChange(pc, channel, host); });
   ASSERT_EQ(midiLog().size(), 2u);
-  EXPECT_TRUE(states[0]);
+  EXPECT_TRUE(secondary[0]);
+  EXPECT_FALSE(toggled[0]);
   EXPECT_TRUE(devicePc);
   EXPECT_EQ(midiLog()[0].value1, 8);
   EXPECT_EQ(midiLog()[1].value2, 100);
   clearMidiLog();
-  restoreToggleStates(doc.as<JsonVariantConst>(), 0, states,
-    [](int cc, int value, int channel, bool host, bool) { sendControlChange(cc, value, channel, host); },
-    [](int pc, int channel, bool host, bool) { sendProgramChange(pc, channel, host); });
-  ASSERT_EQ(midiLog().size(), 2u);
-  EXPECT_FALSE(states[0]);
-  EXPECT_EQ(midiLog()[0].value1, 1);
-  EXPECT_EQ(midiLog()[1].value2, 30);
+  restoreSwitchStates(doc.as<JsonVariantConst>(), 0, toggled, secondary,
+    [](int, int, int, bool, bool) { ADD_FAILURE() << "Primary must not be sent on load"; },
+    [](int, int, bool, bool) { ADD_FAILURE() << "Primary must not be sent on load"; });
+  EXPECT_FALSE(secondary[0]);
 }
 
-TEST(ExplicitToggle, LegacyToggleRestoresComputerDestinationWithoutReplayingPc) {
+TEST(SwitchRestore, LegacyToggleRestoresComputerDestinationWithoutReplayingPc) {
   StaticJsonDocument<512> doc;
   deserializeJson(doc, R"({"Switch1":{"Toggle":true,"PC":[{"PC":9,"Channel":1}],
     "CC":[{"CC":7,"Value":30,"Channel":2,"USBDevice":true}]}})");
-  bool states[switchCount] = {};
+  bool toggled[switchCount] = {};
+  bool secondary[switchCount] = {};
   int calls = 0;
-  restoreToggleStates(doc.as<JsonVariantConst>(), 1, states,
+  restoreSwitchStates(doc.as<JsonVariantConst>(), 1, toggled, secondary,
     [&](int cc, int value, int channel, bool host, bool device) {
       ++calls;
       EXPECT_EQ(cc, 7);
@@ -216,5 +235,6 @@ TEST(ExplicitToggle, LegacyToggleRestoresComputerDestinationWithoutReplayingPc) 
     },
     [](int, int, bool, bool) { ADD_FAILURE() << "Legacy toggle must not replay PC"; });
   EXPECT_EQ(calls, 1);
-  EXPECT_TRUE(states[0]);
+  EXPECT_TRUE(toggled[0]);
+  EXPECT_FALSE(secondary[0]);
 }

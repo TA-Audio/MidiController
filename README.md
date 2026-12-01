@@ -22,21 +22,22 @@ Each preset defines up to three foot switch actions (`Switch1`, `Switch2`, `Swit
 | **Program Change** | Send one or more PC messages on any MIDI channel, via DIN or USB. |
 | **Control Change** | Send one or more CC messages on any MIDI channel, via DIN or USB. |
 | **Toggle Mode** | A switch can be configured as a toggle — alternating between on (CC 127) and off (CC 0) with each press. The LCD shows `On!` / `Off!` indicators and a `*` marker on the display row. |
+| **Multi-function Mode** | A switch can alternate between a Primary and a Secondary state, each with its own label, PC list and CC list. |
 
-The current preset's toggle states are saved to EEPROM immediately when a toggle changes. On power-up, the controller restores those states **after** the normal OnLoad messages. Legacy toggles send their matching CC 127/0 messages without replaying switch PC messages. Explicit On/Off toggles replay the configured PC and CC list for their saved state, including custom values and USB destinations. MIDI file playback is never resumed. Changing presets resets all toggles; returning to a preset does not restore its previous toggles.
+The current preset's toggle and multi-function states are saved to EEPROM immediately when they change. On power-up, the controller restores those states **after** the normal OnLoad messages. Toggles send their matching CC 127/0 messages without replaying switch PC messages. Multi-function switches saved in their Secondary state replay its PC and CC lists, including custom values and USB destinations; switches in Primary send nothing. MIDI file playback is never resumed. Changing presets resets all switch states; returning to a preset does not restore its previous states.
 
-Saved toggle states are used only if the preset filename and configuration still match. Older firmware's saved preset position remains compatible, with toggles initially Off. Immediate saving removes the deliberate save delay, but power loss during an EEPROM write can still prevent restoration.
+Saved switch states are used only if the preset filename and configuration still match. Older firmware's saved preset position remains compatible, with switches initially in their Off/Primary state. Immediate saving removes the deliberate save delay, but power loss during an EEPROM write can still prevent restoration.
 
 ### Performance Actions
 
 These features are opt-in: existing presets still send their primary action immediately on press.
 
-- **Explicit On/Off**: set `Toggle: true` and supply `On` and `Off` action objects. Each state has its own label, PC list and CC list; CC values are used exactly as configured. These replace the switch's legacy PC/CC lists.
+- **Multi-function**: set `MultiFunction: true` and supply `Primary` and `Secondary` action objects. The switch starts in Primary without sending anything when the preset loads. The first press sends Secondary; the next press sends Primary, and so on. Each state has its own label, PC list and CC list; CC values are used exactly as configured. These replace the switch's legacy PC/CC lists. The LCD shows the current state's label, without a `*` marker. Presets using the former `Toggle` + `On`/`Off` format are rejected by the firmware; open and save them in the preset editor to convert them (`Off` becomes `Primary`, `On` becomes `Secondary`).
 - **Sequences**: supply a `Sequence` array of 1-16 action objects. Each primary activation sends one step, then advances and wraps. The LCD shows the last step's label after activation. Changing presets resets the sequence to step 1; position is not persisted.
 - **Tap tempo**: set `TapTempo: true`. Two taps establish tempo; subsequent taps average the last three intervals (30-300 BPM). Taps closer than 200 ms are ignored; a gap longer than two seconds starts a new measurement. Tempo is temporary and resets when changing presets. Tapping updates the active DIN MIDI Clock without restarting transport, or starts preset Clock if none is running. When file Clock owns the tempo, tapping also changes file playback tempo; when preset Clock owns it, file note tempo remains independent.
 - **Gestures**: optional `Gestures.Press`, `Release`, `LongPress`, and `DoubleTap` action objects. Press/Release run on their respective edges, useful for momentary effects. With gestures enabled, the primary action runs on release, unless replaced by a 600 ms long press or a double tap. Enabling DoubleTap delays a single primary activation by 300 ms after release. Release still runs after a long/double action and when navigating away while held. Leave primary lists empty for a momentary-only switch.
 
-Toggle, Sequence and TapTempo are mutually exclusive primary modes; gestures can accompany any mode. Switch 1 remains Play/Stop when a MIDI file is assigned, ignoring its performance actions. Action labels fall back to the switch label when empty.
+Toggle, MultiFunction, Sequence and TapTempo are mutually exclusive primary modes; gestures can accompany any mode. Switch 1 remains Play/Stop when a MIDI file is assigned, ignoring its performance actions. Action labels fall back to the switch label when empty.
 
 ### On-Load Events
 Each preset can define `OnLoad` PC and CC messages that are sent automatically when the preset is selected — useful for switching amp channels, enabling default effects, etc.
@@ -176,7 +177,8 @@ When `FileInfo` is present, Switch 1 becomes a play/stop control for the specifi
 | `Switch1/2/3.Toggle` | bool | If `true`, the switch alternates between on/off states. |
 | `Switch1/2/3.CC[]` | array | CC messages sent on press. In toggle mode, value is overridden to 127 (on) or 0 (off). |
 | `Switch1/2/3.PC[]` | array | PC messages sent on press. `PC` value is 1-indexed (internally decremented by 1). |
-| `Switch1/2/3.On`, `.Off` | object | Explicit toggle state actions: optional `Name`, `PC[]`, `CC[]`. Both required with `Toggle: true`. |
+| `Switch1/2/3.MultiFunction` | bool | If `true`, the switch alternates between its `Primary` and `Secondary` states. |
+| `Switch1/2/3.Primary`, `.Secondary` | object | Multi-function state actions: optional `Name`, `PC[]`, `CC[]`. Both required with `MultiFunction: true`. |
 | `Switch1/2/3.Sequence[]` | array | 1-16 actions, one per primary activation, wrapping to the first. |
 | `Switch1/2/3.TapTempo` | bool | Make the primary action a tap-tempo control. |
 | `Switch1/2/3.Gestures` | object | Optional `Press`, `Release`, `LongPress`, `DoubleTap` actions with `Name`, `PC[]`, `CC[]`. |

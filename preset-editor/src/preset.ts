@@ -27,8 +27,9 @@ export interface SwitchConfig {
   Toggle: boolean;
   PC: PcMessage[];
   CC: CcMessage[];
-  On?: SwitchAction;
-  Off?: SwitchAction;
+  MultiFunction?: boolean;
+  Primary?: SwitchAction;
+  Secondary?: SwitchAction;
   Sequence?: SwitchAction[];
   TapTempo?: boolean;
   Gestures?: Partial<Record<GestureKey, SwitchAction>>;
@@ -106,13 +107,20 @@ function parseSwitch(v: unknown): SwitchConfig {
   }
   if (s.Sequence !== undefined && !Array.isArray(s.Sequence)) throw new Error('Sequence must be an array.');
   if (s.TapTempo !== undefined && typeof s.TapTempo !== 'boolean') throw new Error('TapTempo must be a boolean.');
+  if (s.MultiFunction !== undefined && typeof s.MultiFunction !== 'boolean') throw new Error('MultiFunction must be a boolean.');
+  // Legacy explicit toggle states migrate to multi-function mode: Off was the resting state, On the pressed state.
+  const legacyStates = s.On !== undefined || s.Off !== undefined;
+  const primary = legacyStates ? s.Off : s.Primary;
+  const secondary = legacyStates ? s.On : s.Secondary;
+  const multiFunction = legacyStates || s.MultiFunction === true;
   return {
     Name: typeof s.Name === 'string' ? s.Name : '',
-    Toggle: s.Toggle === true,
+    Toggle: legacyStates ? false : s.Toggle === true,
     PC: parsePcList(s.PC),
     CC: parseCcList(s.CC),
-    ...(s.On !== undefined ? { On: parseAction(s.On) } : {}),
-    ...(s.Off !== undefined ? { Off: parseAction(s.Off) } : {}),
+    ...(multiFunction ? { MultiFunction: true } : {}),
+    ...(primary !== undefined ? { Primary: parseAction(primary) } : {}),
+    ...(secondary !== undefined ? { Secondary: parseAction(secondary) } : {}),
     ...(Array.isArray(s.Sequence) ? { Sequence: s.Sequence.map(parseAction) } : {}),
     ...(s.TapTempo === true ? { TapTempo: true } : {}),
     ...(s.Gestures !== undefined ? { Gestures: gestures } : {}),
@@ -162,8 +170,9 @@ const ccOut = (list: CcMessage[]) =>
 const actionOut = (a: SwitchAction) => ({ Name: a.Name, PC: pcOut(a.PC), CC: ccOut(a.CC) });
 const switchOut = (s: SwitchConfig) => ({
   Name: s.Name, Toggle: s.Toggle, CC: ccOut(s.CC), PC: pcOut(s.PC),
-  ...(s.On ? { On: actionOut(s.On) } : {}),
-  ...(s.Off ? { Off: actionOut(s.Off) } : {}),
+  ...(s.MultiFunction ? { MultiFunction: true } : {}),
+  ...(s.Primary ? { Primary: actionOut(s.Primary) } : {}),
+  ...(s.Secondary ? { Secondary: actionOut(s.Secondary) } : {}),
   ...(s.Sequence ? { Sequence: s.Sequence.map(actionOut) } : {}),
   ...(s.TapTempo ? { TapTempo: true } : {}),
   ...(s.Gestures ? { Gestures: Object.fromEntries(GESTURE_KEYS.filter((key) => s.Gestures![key]).map((key) => [key, actionOut(s.Gestures![key]!)])) } : {}),
@@ -241,7 +250,7 @@ function checkCc(list: CcMessage[], where: string, issues: Issue[]) {
 
 export function switchLabel(p: Preset, key: SwitchKey): string {
   if (key === 'Switch1' && p.FileInfo) return 'Play';
-  return (p[key].Toggle && p[key].Off?.Name) || p[key].Name;
+  return (p[key].MultiFunction && p[key].Primary?.Name) || p[key].Name;
 }
 
 export function validatePreset(p: Preset): Issue[] {
@@ -257,16 +266,16 @@ export function validatePreset(p: Preset): Issue[] {
     checkPc(p[k].PC, k, issues);
     checkCc(p[k].CC, k, issues);
     const sw = p[k];
-    if ((sw.On || sw.Off) && (!sw.Toggle || !sw.On || !sw.Off)) {
-      issues.push({ level: 'error', message: `${k}: explicit states require Toggle and both On and Off actions.` });
+    if ((sw.MultiFunction || sw.Primary || sw.Secondary) && (!sw.MultiFunction || !sw.Primary || !sw.Secondary)) {
+      issues.push({ level: 'error', message: `${k}: multi-function mode requires both Primary and Secondary states.` });
     }
-    if (Number(sw.Toggle) + Number(!!sw.TapTempo) + Number(!!sw.Sequence?.length) > 1) {
-      issues.push({ level: 'error', message: `${k}: choose just one of toggle, sequence or tap tempo.` });
+    if (Number(sw.Toggle) + Number(!!sw.MultiFunction) + Number(!!sw.TapTempo) + Number(!!sw.Sequence?.length) > 1) {
+      issues.push({ level: 'error', message: `${k}: choose just one of toggle, multi-function, sequence or tap tempo.` });
     }
     if (sw.Sequence && (sw.Sequence.length < 1 || sw.Sequence.length > 16)) {
       issues.push({ level: 'error', message: `${k}: sequence must contain 1–16 steps.` });
     }
-    const actions = [sw.On, sw.Off, ...(sw.Sequence ?? []), ...GESTURE_KEYS.map((key) => sw.Gestures?.[key])];
+    const actions = [sw.Primary, sw.Secondary, ...(sw.Sequence ?? []), ...GESTURE_KEYS.map((key) => sw.Gestures?.[key])];
     actions.forEach((action, index) => {
       if (!action) return;
       checkPc(action.PC, `${k} action ${index + 1}`, issues);
@@ -286,7 +295,7 @@ export function validatePreset(p: Preset): Issue[] {
     if (!inRange(f.Channel, 1, 16)) issues.push({ level: 'error', message: 'MIDI file channel must be 1–16.' });
     checkCc(f.StopCC, 'Stop', issues);
     const sw1 = p.Switch1;
-    if (sw1.PC.length || sw1.CC.length || sw1.On || sw1.Off || sw1.Sequence || sw1.TapTempo || sw1.Gestures)
+    if (sw1.PC.length || sw1.CC.length || sw1.MultiFunction || sw1.Sequence || sw1.TapTempo || sw1.Gestures)
       issues.push({ level: 'warning', message: 'Switch1 messages are ignored while a MIDI file is assigned (Switch1 is Play/Stop).' });
   }
   return issues;
