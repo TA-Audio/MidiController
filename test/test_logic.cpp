@@ -1,5 +1,8 @@
 #include <gtest/gtest.h>
 #include "logic.h"
+#include "display_buffer.h"
+#include <string>
+#include <vector>
 
 TEST(MidiFileActivity, PlaybackWithoutSentEventsRemainsDark) {
   MidiFileActivity activity;
@@ -1034,4 +1037,142 @@ TEST(NavigationPrefetch, DirectionReversal) {
   // Reverse direction
   candidate = computePrefetchCandidate(currentPreset, presetCount, -1, prefetchedIndex);
   EXPECT_EQ(candidate, 4);
+}
+
+struct RecordingLcd {
+  std::vector<std::string> operations;
+  void setCursor(int column, int row) {
+    operations.push_back("cursor " + std::to_string(column) + "," + std::to_string(row));
+  }
+  void write(uint8_t value) { operations.push_back(std::string(1, static_cast<char>(value))); }
+};
+
+TEST(BufferedDisplay, DrawingSendsNothingUntilServiced) {
+  BufferedDisplay display;
+  RecordingLcd hardware;
+  display.flush(hardware);
+  hardware.operations.clear();
+
+  display.setCursor(0, 1);
+  display.print("Hi");
+  EXPECT_TRUE(hardware.operations.empty());
+
+  EXPECT_TRUE(display.service(hardware));
+  EXPECT_TRUE(display.service(hardware));
+  EXPECT_TRUE(display.service(hardware));
+  EXPECT_FALSE(display.service(hardware));
+  EXPECT_EQ(hardware.operations, (std::vector<std::string>{"cursor 0,1", "H", "i"}));
+}
+
+TEST(BufferedDisplay, RedrawingUnchangedTextSendsNothing) {
+  BufferedDisplay display;
+  RecordingLcd hardware;
+  display.print("Preset");
+  display.flush(hardware);
+  hardware.operations.clear();
+
+  display.clear();
+  display.print("Preset");
+  EXPECT_FALSE(display.service(hardware));
+  EXPECT_TRUE(hardware.operations.empty());
+}
+
+TEST(BufferedDisplay, OnlyChangedCellsAreRewritten) {
+  BufferedDisplay display;
+  RecordingLcd hardware;
+  display.print("Play");
+  display.flush(hardware);
+  hardware.operations.clear();
+
+  display.setCursor(0, 0);
+  display.print("Stop");
+  display.setCursor(19, 3);
+  display.print('*');
+  display.flush(hardware);
+  EXPECT_EQ(hardware.operations,
+            (std::vector<std::string>{"cursor 0,0", "S", "t", "o", "p", "cursor 19,3", "*"}));
+}
+
+TEST(BufferedDisplay, InvalidateRewritesEveryCell) {
+  BufferedDisplay display;
+  RecordingLcd hardware;
+  display.flush(hardware);
+  display.invalidate();
+  hardware.operations.clear();
+
+  display.flush(hardware);
+  int writes = 0;
+  for (const std::string &operation : hardware.operations) {
+    if (operation.size() == 1) ++writes;
+  }
+  EXPECT_EQ(writes, BufferedDisplay::columns * BufferedDisplay::rows);
+}
+
+TEST(BufferedDisplay, OverflowFollowsHd44780RowOrder) {
+  BufferedDisplay display;
+  display.setCursor(19, 1);
+  display.print("AB");
+  display.setCursor(19, 3);
+  display.print("CD");
+  EXPECT_EQ(display.cell(19, 1), 'A');
+  EXPECT_EQ(display.cell(0, 3), 'B');
+  EXPECT_EQ(display.cell(19, 3), 'C');
+  EXPECT_EQ(display.cell(0, 0), ' ');
+}
+
+TEST(BufferedDisplay, HardwareCursorIsResetAfterLineEnd) {
+  BufferedDisplay display;
+  RecordingLcd hardware;
+  display.flush(hardware);
+  hardware.operations.clear();
+
+  display.setCursor(19, 0);
+  display.print('X');
+  display.setCursor(0, 1);
+  display.print('Y');
+  display.flush(hardware);
+  EXPECT_EQ(hardware.operations, (std::vector<std::string>{"cursor 19,0", "X", "cursor 0,1", "Y"}));
+}
+
+TEST(BufferedDisplay, MidiFileActivityDrawsIntoBuffer) {
+  BufferedDisplay display;
+  MidiFileActivity activity;
+  bool displayed = false;
+  activity.recordSent(1000);
+  drawMidiFileActivity(display, activity, true, displayed, 1000);
+  EXPECT_EQ(display.cell(lcdColumnCount - 1, 0), '*');
+}
+
+TEST(MidiClockSchedule, PulseIsSentOnlyWhenDue) {
+  uint32_t nextPulse = 1000;
+  EXPECT_FALSE(advanceMidiClockSchedule(999, nextPulse, 100));
+  EXPECT_TRUE(advanceMidiClockSchedule(1000, nextPulse, 100));
+  EXPECT_EQ(nextPulse, 1100u);
+}
+
+TEST(MidiClockSchedule, MissedPulsesAreCaughtUpOnePerCall) {
+  uint32_t nextPulse = 1000;
+  int pulses = 0;
+  while (advanceMidiClockSchedule(1350, nextPulse, 100)) ++pulses;
+  EXPECT_EQ(pulses, 4);
+  EXPECT_EQ(nextPulse, 1400u);
+}
+
+TEST(MidiClockSchedule, StallOfAFullBeatResynchronises) {
+  uint32_t nextPulse = 1000;
+  EXPECT_TRUE(advanceMidiClockSchedule(1000 + 100 * 24, nextPulse, 100));
+  EXPECT_EQ(nextPulse, 1000u + 100 * 24 + 100);
+  EXPECT_FALSE(advanceMidiClockSchedule(1000 + 100 * 24, nextPulse, 100));
+}
+
+TEST(MidiClockSchedule, StoppedClockNeverPulses) {
+  uint32_t nextPulse = 0;
+  EXPECT_FALSE(advanceMidiClockSchedule(5000, nextPulse, 0));
+}
+
+TEST(MidiClockSchedule, HandlesMicrosOverflow) {
+  uint32_t nextPulse = 0xFFFFFFF0u;
+  EXPECT_TRUE(advanceMidiClockSchedule(0x10u, nextPulse, 0x40u));
+  EXPECT_EQ(nextPulse, 0x30u);
+  EXPECT_FALSE(advanceMidiClockSchedule(0x10u, nextPulse, 0x40u));
 }

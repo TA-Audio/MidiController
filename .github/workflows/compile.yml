@@ -66,12 +66,6 @@ jobs:
           echo "=== typedef after patch ==="
           grep -n "typedef.*SD" "$CONFIG" || echo "(no match)"
 
-      - name: Install debounce library from git
-        # kimballa/button-debounce: provides debounce.h with Button(id, callback),
-        # BTN_PRESSED/BTN_OPEN constants, and update(bool). Not in Arduino Library Manager.
-        run: |
-          arduino-cli lib install --git-url https://github.com/kimballa/button-debounce.git
-
       - name: Compile Teensy 4.1 Firmware
         run: |
           arduino-cli compile \

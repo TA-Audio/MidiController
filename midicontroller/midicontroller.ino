@@ -1,6 +1,5 @@
 #include <ArduinoJson.h>
 #include <MIDI.h>
-#include <debounce.h>
 #include <EEPROM.h>
 #include <LiquidCrystal_I2C.h>
 #include <SD.h>
@@ -9,6 +8,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "logic.h"
+#include "display_buffer.h"
 #include "toggle_state.h"
 #include "performance.h"
 #include "performance_validation.h"
@@ -20,7 +20,9 @@ unsigned long startMillis;
 unsigned long currentMillis;
 unsigned long switchDisplayStartMillis = 0;
 bool resetPresetDisplay = false;
-LiquidCrystal_I2C lcd(0x27, 20, 4);  // I2C address 0x27, 20 columns and 4 rows
+LiquidCrystal_I2C lcdHardware(0x27, 20, 4);  // I2C address 0x27, 20 columns and 4 rows
+// All drawing goes through this buffer; loop() streams it to lcdHardware one write at a time.
+BufferedDisplay lcd;
 JsonVariant activePreset;
 bool activePresetValid = false;
 bool livePresetDetached = false;
@@ -177,8 +179,19 @@ static void saveControllerStateNow() {
   pendingPresetSave = false;
 }
 
+// Teensy EEPROM is emulated in flash and can block for milliseconds, so state changes made
+// during MIDI file playback are written once playback stops.
+static void saveControllerStateSoon() {
+  if (playingMidiFile || stoppingMidiFile) {
+    queuePresetSave();
+    return;
+  }
+  saveControllerStateNow();
+}
+
 static void commitPendingEepromWrites() {
-  if (!pendingPresetSave || !hasElapsed(currentMillis, eepromDirtyMillis, eepromCommitDelayMs)) {
+  if (!pendingPresetSave || playingMidiFile ||
+      !hasElapsed(currentMillis, eepromDirtyMillis, eepromCommitDelayMs)) {
     return;
   }
 
@@ -648,19 +661,8 @@ static void serviceMidiClock() {
     midiClockIntervalUs = midiClockIntervalForTempo(tempo);
     midiClockNextPulseUs = micros() + midiClockIntervalUs;
   }
-  if (midiClockIntervalUs == 0) {
-    return;
-  }
-
-  const uint32_t now = micros();
-  if (static_cast<int32_t>(now - midiClockNextPulseUs) < 0) {
-    return;
-  }
-
-  sendDinMidi(midi::Clock);
-  midiClockNextPulseUs += midiClockIntervalUs;
-  if (static_cast<int32_t>(now - midiClockNextPulseUs) >= static_cast<int32_t>(midiClockIntervalUs)) {
-    midiClockNextPulseUs = now + midiClockIntervalUs;
+  if (advanceMidiClockSchedule(micros(), midiClockNextPulseUs, midiClockIntervalUs)) {
+    sendDinMidi(midi::Clock);
   }
 }
 
@@ -708,6 +710,9 @@ FLASHMEM void toggleMidiFilePlayback(JsonObject fileInfo) {
       sendFileClock, midiClockEnabled, midiClockForMidiFile,
       midiFilePlayer.getTempo());
     activeMidiFileClockMode = actions.clockMode;
+    // Start the file timer immediately before Start/Clock so clocked devices line up with the
+    // first note; otherwise it only syncs on the next loop pass.
+    midiFilePlayer.getNextEvent();
     if (actions.sendStart) {
       sendDinMidi(midi::Start);
     }
@@ -790,7 +795,7 @@ void executeSwitchLogic(int switchNo) {
     JsonObject state = switchLogic[wasSecondary ? "Primary" : "Secondary"];
     executePerformanceAction(state);
     switchSecondary[switchNo - 1] = !wasSecondary;
-    saveControllerStateNow();
+    saveControllerStateSoon();
     showSwitchActionMessage(actionDisplayName(state, switchName), "");
     return;
   }
@@ -823,7 +828,7 @@ void executeSwitchLogic(int switchNo) {
 
     if (useToggleValue) {
       switchToggled[switchNo - 1] = nextToggleState;
-      saveControllerStateNow();
+      saveControllerStateSoon();
     }
   }
 
@@ -927,29 +932,31 @@ FLASHMEM void showBootScreen() {
   // Custom character: solid block for loading bar
   byte fullBlock[8] = {0x1F, 0x1F, 0x1F, 0x1F, 0x1F, 0x1F, 0x1F, 0x1F};
   byte emptyBlock[8] = {0x1F, 0x11, 0x11, 0x11, 0x11, 0x11, 0x1F, 0x00};
-  lcd.createChar(0, fullBlock);
-  lcd.createChar(1, emptyBlock);
+  lcdHardware.createChar(0, fullBlock);
+  lcdHardware.createChar(1, emptyBlock);
 
-  lcd.setCursor(0, 0);
-  lcd.print("TA Audio");
-  lcd.setCursor(0, 1);
-  lcd.print("SYNAPSE v0.2.0");
-  lcd.setCursor(0, 2);
-  lcd.print("MIDI CONTROLLER");
+  lcdHardware.setCursor(0, 0);
+  lcdHardware.print("TA Audio");
+  lcdHardware.setCursor(0, 1);
+  lcdHardware.print("SYNAPSE v0.2.0");
+  lcdHardware.setCursor(0, 2);
+  lcdHardware.print("MIDI CONTROLLER");
 
   // Draw empty loading bar frame on row 3
   for (int i = 0; i < lcdColumnCount; i++) {
-    lcd.setCursor(i, 3);
-    lcd.write((uint8_t)1);
+    lcdHardware.setCursor(i, 3);
+    lcdHardware.write((uint8_t)1);
   }
 
   // Animate the loading bar filling left to right
   for (int i = 0; i < lcdColumnCount; i++) {
-    lcd.setCursor(i, 3);
-    lcd.write((uint8_t)0);
+    lcdHardware.setCursor(i, 3);
+    lcdHardware.write((uint8_t)0);
     delay(80);
   }
   delay(400);
+  // The buffer does not know what the boot screen left behind, so rewrite every cell.
+  lcd.invalidate();
 }
 
 FLASHMEM void loadPresetList() {
@@ -996,18 +1003,33 @@ void midiFileCallback(midi_event *pev) {
   }
 }
 
-static Button switch1Button(1, switchHandler);
-static Button switch2Button(2, switchHandler);
-static Button switch3Button(3, switchHandler);
-static Button nextPresetButton(4, switchHandler);
-static Button prevPresetButton(5, switchHandler);
+struct SwitchInput {
+  uint8_t id;
+  uint8_t pin;
+  DebounceState debounce;
+};
+
+static SwitchInput switchInputs[] = {
+  {1, switch1Pin, {}},
+  {2, switch2Pin, {}},
+  {3, switch3Pin, {}},
+  {4, nextPresetPin, {}},
+  {5, prevPresetPin, {}},
+};
 
 #include "live_editor.h"
 
+// Fatal setup errors stop here, so the buffered message must reach the LCD first.
+FLASHMEM static void haltWithError(const char *errorMessageLine1, const char *errorMessageLine2) {
+  showError(errorMessageLine1, errorMessageLine2);
+  lcd.flush(lcdHardware);
+  while (true) {}
+}
+
 FLASHMEM void setup() {
 
-  lcd.init();  // initialize the lcd
-  lcd.backlight();
+  lcdHardware.init();  // initialize the lcd
+  lcdHardware.backlight();
   showBootScreen();
 
   // Wait 1.5 seconds before turning on USB Host.  If connected USB devices
@@ -1031,21 +1053,17 @@ FLASHMEM void setup() {
   MIDI3.turnThruOff();
 
   if (!SD.begin(BUILTIN_SDCARD)) {
-    showError("SD Card Error", "Is the card inserted and fat32?");
-    while (true)
-      ;
+    haltWithError("SD Card Error", "Is the card inserted and fat32?");
   }
 
   midiFilePlayer.begin(&(SdFat &)SD);
   midiFilePlayer.setMidiHandler(midiFileCallback);
 
   if (!recoverLiveSave()) {
-    showError("SD recovery failed", "Check synapse.txn/bak");
-    while (true) {}
+    haltWithError("SD recovery failed", "Check synapse.txn/bak");
   }
   if (!recoverLiveSet()) {
-    showError("SD recovery failed", "Check synset.txn/bak");
-    while (true) {}
+    haltWithError("SD recovery failed", "Check synset.txn/bak");
   }
   loadPresetList();
   beginLiveEditor();
@@ -1061,11 +1079,11 @@ FLASHMEM void setup() {
 
 static void pollButtons() {
   // digitalReadFast compiles to a single register read vs digitalRead's pin lookup table.
-  switch1Button.update(digitalReadFast(switch1Pin));
-  switch2Button.update(digitalReadFast(switch2Pin));
-  switch3Button.update(digitalReadFast(switch3Pin));
-  nextPresetButton.update(digitalReadFast(nextPresetPin));
-  prevPresetButton.update(digitalReadFast(prevPresetPin));
+  for (SwitchInput &input : switchInputs) {
+    if (input.debounce.update(digitalReadFast(input.pin), currentMillis)) {
+      switchHandler(input.id, input.debounce.currentState);
+    }
+  }
 }
 
 void loop() {
@@ -1123,4 +1141,5 @@ void loop() {
   serviceMidiFileActivityIndicator();
   if (!liveStorageFault) servicePresetPrefetch();
   commitPendingEepromWrites();
+  lcd.service(lcdHardware);
 }

@@ -24,7 +24,7 @@ Each preset defines up to three foot switch actions (`Switch1`, `Switch2`, `Swit
 | **Toggle Mode** | A switch can be configured as a toggle — alternating between on (CC 127) and off (CC 0) with each press. The LCD shows `On!` / `Off!` indicators and a `*` marker on the display row. |
 | **Multi-function Mode** | A switch can alternate between a Primary and a Secondary state, each with its own label, PC list and CC list. |
 
-The current preset's toggle and multi-function states are saved to EEPROM immediately when they change. On power-up, the controller restores those states **after** the normal OnLoad messages. Toggles send their matching CC 127/0 messages without replaying switch PC messages. Multi-function switches saved in their Secondary state replay its PC and CC lists, including custom values and USB destinations; switches in Primary send nothing. MIDI file playback is never resumed. Changing presets resets all switch states; returning to a preset does not restore its previous states.
+The current preset's toggle and multi-function states are saved to EEPROM immediately when they change, except during MIDI file playback, when the save waits until playback stops so the flash write cannot delay file events. On power-up, the controller restores those states **after** the normal OnLoad messages. Toggles send their matching CC 127/0 messages without replaying switch PC messages. Multi-function switches saved in their Secondary state replay its PC and CC lists, including custom values and USB destinations; switches in Primary send nothing. MIDI file playback is never resumed. Changing presets resets all switch states; returning to a preset does not restore its previous states.
 
 Saved switch states are used only if the preset filename and configuration still match. Older firmware's saved preset position remains compatible, with switches initially in their Off/Primary state. Immediate saving removes the deliberate save delay, but power loss during an EEPROM write can still prevent restoration.
 
@@ -225,7 +225,6 @@ Preset documents now have an 8192-byte ArduinoJson memory pool. Live transfers a
 | MIDI Library | Arduino Library Manager |
 | LiquidCrystal I2C | Arduino Library Manager |
 | MD_MIDIFile | Arduino Library Manager (requires Teensy SdFat patch) |
-| button-debounce | [GitHub](https://github.com/kimballa/button-debounce) (git install) |
 
 ### Quick Start (Local)
 

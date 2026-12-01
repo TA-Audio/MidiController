@@ -23,145 +23,69 @@ TEST_F(DebounceTest, InitialStateIsOpen) {
   EXPECT_EQ(state.currentState, BTN_STATE_OPEN);
 }
 
-TEST_F(DebounceTest, SingleLowSampleDoesNotTriggerPress) {
-  // One sample at time 0 shouldn't trigger — debounce interval not elapsed
-  bool changed = state.update(0, 0);
-  EXPECT_FALSE(changed);
+TEST_F(DebounceTest, SingleLowSampleIsFilteredAsNoise) {
+  EXPECT_FALSE(state.update(BTN_STATE_PRESSED, 0));
+  EXPECT_FALSE(state.update(BTN_STATE_OPEN, 0));
+  EXPECT_FALSE(state.update(BTN_STATE_PRESSED, 1));
   EXPECT_EQ(state.currentState, BTN_STATE_OPEN);
 }
 
-TEST_F(DebounceTest, StableLowSignalTriggersPress) {
-  // Signal goes low at t=0, stays low past debounce interval
-  state.update(0, 0);
-  bool changed = state.update(0, 26);  // 26ms > 25ms threshold
-  EXPECT_TRUE(changed);
+TEST_F(DebounceTest, PressIsReportedOnSecondSampleWithoutWaitingToSettle) {
+  EXPECT_FALSE(state.update(BTN_STATE_PRESSED, 1000));
+  EXPECT_TRUE(state.update(BTN_STATE_PRESSED, 1000));
   EXPECT_EQ(state.currentState, BTN_STATE_PRESSED);
 }
 
-TEST_F(DebounceTest, SignalAtExactThresholdDoesNotTrigger) {
-  // Must be GREATER than interval, not equal
-  state.update(0, 0);
-  bool changed = state.update(0, 25);
-  EXPECT_FALSE(changed);
-  EXPECT_EQ(state.currentState, BTN_STATE_OPEN);
-}
-
-TEST_F(DebounceTest, BouncingResetsTimer) {
-  // Signal goes low at t=0
-  state.update(0, 0);
-  // Bounces back high at t=10 — resets timer
-  state.update(1, 10);
-  // Goes low again at t=20 — resets timer again
-  state.update(0, 20);
-  // At t=40 (only 20ms since last reset) — should NOT trigger
-  bool changed = state.update(0, 40);
-  EXPECT_FALSE(changed);
-  EXPECT_EQ(state.currentState, BTN_STATE_OPEN);
-  // At t=46 (26ms since last reset at t=20) — NOW triggers
-  changed = state.update(0, 46);
-  EXPECT_TRUE(changed);
-  EXPECT_EQ(state.currentState, BTN_STATE_PRESSED);
-}
-
-TEST_F(DebounceTest, ReleaseAfterPress) {
-  // Press first
-  state.update(0, 0);
-  state.update(0, 26);
-  ASSERT_EQ(state.currentState, BTN_STATE_PRESSED);
-
-  // Now release — signal goes high
-  state.update(1, 50);
-  bool changed = state.update(1, 76);  // 26ms after release began
-  EXPECT_TRUE(changed);
-  EXPECT_EQ(state.currentState, BTN_STATE_OPEN);
-}
-
-TEST_F(DebounceTest, RapidBouncingNeverTriggers) {
-  // Simulate rapid bouncing that never settles
-  for (unsigned long t = 0; t < 200; t += 10) {
-    uint8_t sample = (t / 10) % 2;  // alternates every 10ms
-    state.update(sample, t);
+TEST_F(DebounceTest, BounceDuringLockoutIsIgnored) {
+  state.update(BTN_STATE_PRESSED, 0);
+  ASSERT_TRUE(state.update(BTN_STATE_PRESSED, 0));
+  for (unsigned long t = 1; t < debounceLockoutMs; ++t) {
+    EXPECT_FALSE(state.update(t % 2, t));
   }
-  // Should still be in initial state
-  EXPECT_EQ(state.currentState, BTN_STATE_OPEN);
-}
-
-TEST_F(DebounceTest, NoChangeWhenSignalMatchesCurrentState) {
-  // Signal is high (matches BTN_STATE_OPEN) — no transition
-  bool changed = state.update(1, 0);
-  EXPECT_FALSE(changed);
-  changed = state.update(1, 100);
-  EXPECT_FALSE(changed);
-  EXPECT_EQ(state.currentState, BTN_STATE_OPEN);
-}
-
-TEST_F(DebounceTest, CustomPushInterval) {
-  state.init(50, 25);  // 50ms push debounce, 25ms release
-
-  state.update(0, 0);
-  // At 26ms — would trigger with default but not with 50ms
-  bool changed = state.update(0, 26);
-  EXPECT_FALSE(changed);
-  EXPECT_EQ(state.currentState, BTN_STATE_OPEN);
-
-  // At 51ms — triggers
-  changed = state.update(0, 51);
-  EXPECT_TRUE(changed);
   EXPECT_EQ(state.currentState, BTN_STATE_PRESSED);
 }
 
-TEST_F(DebounceTest, CustomReleaseInterval) {
-  state.init(25, 50);  // 25ms push, 50ms release debounce
-
-  // Press normally
-  state.update(0, 0);
-  state.update(0, 26);
-  ASSERT_EQ(state.currentState, BTN_STATE_PRESSED);
-
-  // Release — needs 50ms
-  state.update(1, 100);
-  bool changed = state.update(1, 126);  // only 26ms — not enough
-  EXPECT_FALSE(changed);
+TEST_F(DebounceTest, ReleaseAcceptedAfterLockout) {
+  state.update(BTN_STATE_PRESSED, 0);
+  ASSERT_TRUE(state.update(BTN_STATE_PRESSED, 0));
+  state.update(BTN_STATE_OPEN, 10);
+  state.update(BTN_STATE_OPEN, 24);
   EXPECT_EQ(state.currentState, BTN_STATE_PRESSED);
-
-  changed = state.update(1, 151);  // 51ms — triggers
-  EXPECT_TRUE(changed);
+  EXPECT_FALSE(state.update(BTN_STATE_OPEN, 25));
+  EXPECT_TRUE(state.update(BTN_STATE_OPEN, 25));
   EXPECT_EQ(state.currentState, BTN_STATE_OPEN);
 }
 
-TEST_F(DebounceTest, TimerOverflowHandledCorrectly) {
-  // Simulate unsigned long overflow
-  unsigned long nearMax = (unsigned long)(-50);  // 50ms before overflow
-
-  state.update(0, nearMax);
-  // After overflow: nearMax + 26 wraps around
-  unsigned long afterOverflow = nearMax + 26;
-  bool changed = state.update(0, afterOverflow);
-  EXPECT_TRUE(changed);
-  EXPECT_EQ(state.currentState, BTN_STATE_PRESSED);
+TEST_F(DebounceTest, ReturningToCurrentStateResetsConfirmation) {
+  EXPECT_FALSE(state.update(BTN_STATE_PRESSED, 0));
+  EXPECT_FALSE(state.update(BTN_STATE_OPEN, 0));
+  EXPECT_FALSE(state.update(BTN_STATE_PRESSED, 0));
+  EXPECT_TRUE(state.update(BTN_STATE_PRESSED, 0));
 }
 
-TEST_F(DebounceTest, MultipleTransitions) {
-  // Full press-release-press cycle
-  state.update(0, 0);
-  state.update(0, 26);
-  EXPECT_EQ(state.currentState, BTN_STATE_PRESSED);
+TEST_F(DebounceTest, CustomLockout) {
+  state.init(50);
+  state.update(BTN_STATE_PRESSED, 0);
+  ASSERT_TRUE(state.update(BTN_STATE_PRESSED, 0));
+  state.update(BTN_STATE_OPEN, 49);
+  EXPECT_FALSE(state.update(BTN_STATE_OPEN, 49));
+  state.update(BTN_STATE_OPEN, 50);
+  EXPECT_TRUE(state.update(BTN_STATE_OPEN, 50));
+}
 
-  state.update(1, 100);
-  state.update(1, 126);
+TEST_F(DebounceTest, LockoutHandlesMillisOverflow) {
+  const unsigned long nearMax = static_cast<unsigned long>(-10);
+  state.update(BTN_STATE_PRESSED, nearMax);
+  ASSERT_TRUE(state.update(BTN_STATE_PRESSED, nearMax));
+  state.update(BTN_STATE_OPEN, nearMax + 24);
+  EXPECT_FALSE(state.update(BTN_STATE_OPEN, nearMax + 24));
+  state.update(BTN_STATE_OPEN, nearMax + 25);
+  EXPECT_TRUE(state.update(BTN_STATE_OPEN, nearMax + 25));
+}
+
+TEST_F(DebounceTest, NonZeroSampleIsTreatedAsOpen) {
+  EXPECT_FALSE(state.update(5, 0));
   EXPECT_EQ(state.currentState, BTN_STATE_OPEN);
-
-  state.update(0, 200);
-  state.update(0, 226);
-  EXPECT_EQ(state.currentState, BTN_STATE_PRESSED);
-}
-
-TEST_F(DebounceTest, UpdateReturnsFalseWhenNoChange) {
-  // Already pressed, signal stays low
-  state.update(0, 0);
-  state.update(0, 26);  // pressed
-  bool changed = state.update(0, 100);
-  EXPECT_FALSE(changed);
 }
 
 // ═══════════════════════════════════════════════════════════════════════════════
@@ -208,14 +132,14 @@ TEST_F(SwitchHandlerTest, ShortAndLongNavigationHoldsBothNavigateOnce) {
       DebounceState button;
       button.init();
       button.update(BTN_STATE_PRESSED, 10000);
-      ASSERT_TRUE(button.update(BTN_STATE_PRESSED, 10026));
+      ASSERT_TRUE(button.update(BTN_STATE_PRESSED, 10000));
       EXPECT_EQ(classifySwitchEvent(btnId, button.currentState, true), SwitchAction::None);
-      EXPECT_FALSE(button.update(BTN_STATE_PRESSED, 10026 + duration));
-      button.update(BTN_STATE_OPEN, 10026 + duration);
-      ASSERT_TRUE(button.update(BTN_STATE_OPEN, 10052 + duration));
+      EXPECT_FALSE(button.update(BTN_STATE_PRESSED, 10000 + duration));
+      button.update(BTN_STATE_OPEN, 10000 + duration);
+      ASSERT_TRUE(button.update(BTN_STATE_OPEN, 10000 + duration));
       EXPECT_EQ(classifySwitchEvent(btnId, button.currentState, true),
                 btnId == 4 ? SwitchAction::NavigateNext : SwitchAction::NavigatePrev);
-      EXPECT_FALSE(button.update(BTN_STATE_OPEN, 10078 + duration));
+      EXPECT_FALSE(button.update(BTN_STATE_OPEN, 10100 + duration));
     }
   }
 }
