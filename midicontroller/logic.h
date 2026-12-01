@@ -57,6 +57,21 @@ inline uint32_t midiClockIntervalForTempo(uint16_t tempo) {
   return tempo == 0 ? 0 : 60000000UL / (static_cast<uint32_t>(tempo) * 24UL);
 }
 
+/// Missed MIDI Clock pulses are caught up (one per call) so followers keep tempo after a
+/// stall; a gap of a full beat or more resynchronises instead of sending a burst.
+static constexpr uint32_t midiClockMaxCatchUpPulses = 24;
+
+/// Returns true when a MIDI Clock pulse is due now and advances the schedule.
+inline bool advanceMidiClockSchedule(uint32_t nowUs, uint32_t &nextPulseUs, uint32_t intervalUs) {
+  if (intervalUs == 0 || static_cast<int32_t>(nowUs - nextPulseUs) < 0) return false;
+  if (nowUs - nextPulseUs >= intervalUs * midiClockMaxCatchUpPulses) {
+    nextPulseUs = nowUs + intervalUs;
+    return true;
+  }
+  nextPulseUs += intervalUs;
+  return true;
+}
+
 enum class MidiFileClockMode {
   Disabled,
   TransportOnly,
@@ -346,48 +361,47 @@ inline int clampPresetIndex(int index, int presetCount) {
 
 // ── Debounce state machine ───────────────────────────────────────────────────
 
-/// Debounce constants matching kimballa/button-debounce behaviour.
-static constexpr unsigned long debounceIntervalMs = 25;
+/// After an accepted change, further changes are ignored for this long so contact bounce
+/// cannot retrigger the switch.
+static constexpr unsigned long debounceLockoutMs = 25;
+/// Consecutive differing samples needed to accept a change, filtering single-sample noise.
+static constexpr uint8_t debounceConfirmSamples = 2;
 
 static constexpr uint8_t BTN_STATE_OPEN = 1;
 static constexpr uint8_t BTN_STATE_PRESSED = 0;
 
-/// A minimal pure-logic debounce state machine for unit testing.
-/// Mirrors the algorithm in kimballa/button-debounce without Arduino dependencies.
+/// Edge-triggered debounce used by the firmware's switch polling. A change is reported as
+/// soon as consecutive samples confirm it, then a lockout ignores contact bounce, so a press
+/// is acted on without waiting for the contacts to settle.
 struct DebounceState {
-  uint8_t currentState;         // BTN_STATE_OPEN or BTN_STATE_PRESSED
-  uint8_t priorPoll;            // last raw sample
-  unsigned long readStartTime;  // when the current candidate reading began
-  unsigned long pushInterval;   // ms to confirm a press
-  unsigned long releaseInterval; // ms to confirm a release
+  uint8_t currentState = BTN_STATE_OPEN;
+  uint8_t candidateSamples = 0;
+  bool lockoutActive = false;
+  unsigned long lastChangeMs = 0;
+  unsigned long lockoutMs = debounceLockoutMs;
 
-  /// Initialize to open (unpressed) state.
-  void init(unsigned long pushMs = debounceIntervalMs, unsigned long releaseMs = debounceIntervalMs) {
-    currentState = BTN_STATE_OPEN;
-    priorPoll = BTN_STATE_OPEN;
-    readStartTime = 0;
-    pushInterval = pushMs;
-    releaseInterval = releaseMs;
+  void init(unsigned long lockout = debounceLockoutMs) {
+    *this = DebounceState{};
+    lockoutMs = lockout;
   }
 
   /// Feed a new sample at the given time.  Returns true if state changed.
   bool update(uint8_t sample, unsigned long currentMs) {
-    sample = (sample != 0) ? 1 : 0;  // collapse to 0/1
+    sample = (sample != 0) ? 1 : 0;
+    if (lockoutActive && currentMs - lastChangeMs < lockoutMs) return false;
+    lockoutActive = false;
 
-    if (sample != priorPoll) {
-      readStartTime = currentMs;  // signal changed — reset timer
+    if (sample == currentState) {
+      candidateSamples = 0;
+      return false;
     }
-    priorPoll = sample;
+    if (++candidateSamples < debounceConfirmSamples) return false;
 
-    unsigned long interval = (currentState == BTN_STATE_PRESSED) ? releaseInterval : pushInterval;
-
-    if ((currentMs - readStartTime) > interval) {
-      if (sample != currentState) {
-        currentState = sample;
-        return true;  // state changed
-      }
-    }
-    return false;
+    currentState = sample;
+    candidateSamples = 0;
+    lastChangeMs = currentMs;
+    lockoutActive = true;
+    return true;
   }
 };
 

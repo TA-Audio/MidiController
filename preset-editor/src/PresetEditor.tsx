@@ -57,9 +57,9 @@ function SwitchCard({ k, preset, update, channel }: { k: SwitchKey; preset: Pres
       <fieldset className="preset-fields" disabled={fileMode}>
       <div className="row">
         <TextField label="Label" value={sw.Name} onChange={(v) => set({ Name: v })} maxHint={6} />
-        <Checkbox label="Toggle" title="Alternate between On and Off states" checked={sw.Toggle} onChange={(v) => set({
-          Toggle: v, TapTempo: false, Sequence: undefined,
-          On: v ? sw.On : undefined, Off: v ? sw.Off : undefined,
+        <Checkbox label="Toggle" title="Alternate CC values between 127 (on) and 0 (off)" checked={sw.Toggle} onChange={(v) => set({
+          Toggle: v,
+          ...(v ? { TapTempo: false, Sequence: undefined, MultiFunction: undefined, Primary: undefined, Secondary: undefined } : {}),
         })} />
       </div>
       <PcList title="Program Change" list={sw.PC} onChange={(PC) => set({ PC })} defaultChannel={channel} />
@@ -71,15 +71,18 @@ function SwitchCard({ k, preset, update, channel }: { k: SwitchKey; preset: Pres
         valueHint={sw.Toggle ? 'Toggle mode: values are overridden to 127 (on) / 0 (off).' : undefined}
       />
       <div className="row">
-        <Checkbox label="Tap tempo" checked={!!sw.TapTempo} onChange={(v) => set({ TapTempo: v, Toggle: v ? false : sw.Toggle, Sequence: v ? undefined : sw.Sequence, On: v ? undefined : sw.On, Off: v ? undefined : sw.Off })} />
-        <Checkbox label="Explicit On/Off actions" checked={!!sw.On || !!sw.Off}
-          onChange={(v) => set({ On: v ? emptyAction() : undefined, Off: v ? emptyAction() : undefined, Toggle: v || sw.Toggle, TapTempo: false, Sequence: undefined })} />
+        <Checkbox label="Tap tempo" checked={!!sw.TapTempo} onChange={(v) => set({ TapTempo: v, ...(v ? { Toggle: false, Sequence: undefined, MultiFunction: undefined, Primary: undefined, Secondary: undefined } : {}) })} />
+        <Checkbox label="Multi-function" title="Alternate between Primary and Secondary states" checked={!!sw.MultiFunction}
+          onChange={(v) => set(v
+            ? { MultiFunction: true, Primary: emptyAction(), Secondary: emptyAction(), Toggle: false, TapTempo: false, Sequence: undefined }
+            : { MultiFunction: undefined, Primary: undefined, Secondary: undefined })} />
         <Checkbox label="Sequence mode" checked={sw.Sequence !== undefined}
-          onChange={(v) => set({ Sequence: v ? [emptyAction()] : undefined, Toggle: false, TapTempo: false, On: undefined, Off: undefined })} />
+          onChange={(v) => set({ Sequence: v ? [emptyAction()] : undefined, ...(v ? { Toggle: false, TapTempo: false, MultiFunction: undefined, Primary: undefined, Secondary: undefined } : {}) })} />
       </div>
-      {(sw.On || sw.Off || sw.Sequence || sw.TapTempo) && <p className="hint">The primary action uses this mode instead of the legacy PC/CC lists above. Tap tempo uses 2–4 taps, 30–300 BPM, and is temporary. Sequences reset when changing presets.</p>}
-      {sw.On && <ActionEditor title="On state" action={sw.On} channel={channel} onChange={(On) => set({ On })} />}
-      {sw.Off && <ActionEditor title="Off state" action={sw.Off} channel={channel} onChange={(Off) => set({ Off })} />}
+      {(sw.MultiFunction || sw.Sequence || sw.TapTempo) && <p className="hint">The primary action uses this mode instead of the legacy PC/CC lists above. Tap tempo uses 2–4 taps, 30–300 BPM, and is temporary. Sequences reset when changing presets.</p>}
+      {sw.MultiFunction && <p className="hint">Multi-function switches start in Primary without sending anything. Each press alternates: the first sends Secondary, the next sends Primary. The LCD shows the current state's label.</p>}
+      {sw.Primary && <ActionEditor title="Primary state" action={sw.Primary} channel={channel} onChange={(Primary) => set({ Primary })} />}
+      {sw.Secondary && <ActionEditor title="Secondary state" action={sw.Secondary} channel={channel} onChange={(Secondary) => set({ Secondary })} />}
       {sw.Sequence?.map((action, i) => (
         <div key={i}>
           <ActionEditor title={`Step ${i + 1}`} action={action} channel={channel} onChange={(next) => set({ Sequence: sw.Sequence!.map((a, n) => n === i ? next : a) })} />

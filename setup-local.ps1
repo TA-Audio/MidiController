@@ -98,7 +98,6 @@ arduino-cli lib install 'ArduinoJson@6.21.5'
 arduino-cli lib install 'MIDI Library'
 arduino-cli lib install 'LiquidCrystal I2C'
 arduino-cli lib install 'MD_MIDIFile'
-arduino-cli lib install --git-url https://github.com/kimballa/button-debounce.git
 Write-Host '  All libraries installed.'
 
 # ── 5. Patch MD_MIDIFile for Teensy SdFat ───────────────────────────────────────

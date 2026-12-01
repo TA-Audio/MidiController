@@ -29,14 +29,19 @@ inline bool validPerformancePreset(JsonVariantConst preset) {
   const char *gestures[] = {"Press", "Release", "LongPress", "DoubleTap"};
   for (const char *key : keys) {
     JsonVariantConst sw = preset[key];
-    const bool explicitStates = sw.containsKey("On") || sw.containsKey("Off");
+    // Explicit On/Off toggle states were replaced by MultiFunction Primary/Secondary.
+    if (sw.containsKey("On") || sw.containsKey("Off")) return false;
     const bool sequence = sw.containsKey("Sequence");
     const bool tap = sw["TapTempo"].as<bool>();
+    const bool multiFunction = sw["MultiFunction"].as<bool>();
     if (sw.containsKey("TapTempo") && !sw["TapTempo"].is<bool>()) return false;
+    if (sw.containsKey("MultiFunction") && !sw["MultiFunction"].is<bool>()) return false;
     if (static_cast<int>(sw["Toggle"].as<bool>()) + static_cast<int>(sequence) +
-        static_cast<int>(tap) > 1) return false;
-    if (explicitStates && (!sw["Toggle"].as<bool>() ||
-        !validActionMessages(sw["On"]) || !validActionMessages(sw["Off"]))) return false;
+        static_cast<int>(tap) + static_cast<int>(multiFunction) > 1) return false;
+    const bool states = sw.containsKey("Primary") || sw.containsKey("Secondary");
+    if (states != multiFunction) return false;
+    if (multiFunction &&
+        (!validActionMessages(sw["Primary"]) || !validActionMessages(sw["Secondary"]))) return false;
     if (sequence) {
       JsonVariantConst steps = sw["Sequence"];
       if (!steps.is<JsonArrayConst>() || steps.size() == 0 || steps.size() > maxSequenceSteps) return false;
